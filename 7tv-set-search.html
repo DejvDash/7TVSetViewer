@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>7TV emote set compare</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<header>
+  <h1>7TV emote set compare</h1>
+  <form id="lookup">
+    <input type="text" id="who" placeholder="Twitch username, Twitch ID or 7TV user ID" autocomplete="off"
+           spellcheck="false" aria-label="User">
+    <button type="submit" id="go">Load sets</button>
+  </form>
+  <p id="status" role="status"></p>
+</header>
+
+<div class="globalbar">
+  <input type="search" id="searchAll" placeholder="Search both sets" aria-label="Search both sets" autocomplete="off"
+         spellcheck="false">
+</div>
+
+<main id="split">
+  <section class="pane" id="paneL" aria-label="Left emote set">
+    <div class="bar">
+      <input type="search" id="searchL" placeholder="Search this set" aria-label="Search left set" autocomplete="off"
+             spellcheck="false">
+      <select id="setSelectL" aria-label="Left emote set" disabled></select>
+      <div class="bar-row">
+        <div class="toggles">
+          <label class="toggle"><input type="checkbox" id="outline"> Outline emotes missing from the right set</label>
+          <label class="toggle"><input type="checkbox" id="onlyMissing" data-tip="Hides all emotes in the right set and shows only emotes missing from the right set in the left set"> Show only emotes missing from the right
+            set</label>
+          <label  class="toggle"><input type="checkbox" id="case" data-tip="Matches KEKW and kekw separately"> Case-sensitive names</label>
+        </div>
+        <span id="countL"></span>
+      </div>
+    </div>
+    <div class="grid" id="gridL"><p class="msg">Enter a user above to load their emote sets.</p></div>
+  </section>
+  <section class="pane" id="paneR" aria-label="Right emote set">
+    <div class="bar">
+      <input type="search" id="searchR" placeholder="Search this set" aria-label="Search right set" autocomplete="off"
+             spellcheck="false">
+      <select id="setSelectR" aria-label="Right emote set" disabled></select>
+      <div class="bar-row"><span></span><span id="countR"></span></div>
+    </div>
+    <div class="grid" id="gridR"></div>
+  </section>
+</main>
+
+<script>
+  (() => {
+    const API = 'https://7tv.io/v3';     //  https://7tv.app/api/docs#/v3/emote-sets/{id}
+    const $ = id => document.getElementById(id);
+    const pageElements = {
+      form: $('lookup'), who: $('who'), go: $('go'), status: $('status'),
+      caseBox: $('case'), outline: $('outline'), onlyMissing: $('onlyMissing'),
+      searchAll: $('searchAll'), search: {L: $('searchL'), R: $('searchR')},
+      setSelect: {L: $('setSelectL'), R: $('setSelectR')},
+      grid: {L: $('gridL'), R: $('gridR')},
+      count: {L: $('countL'), R: $('countR')},
+    };
+    const setCache = new Map();
+    const current = {L: null, R: null};
+    const requestQueueValidity = {L: 0, R: 0};    // [I love async functions] what it really says: I async love functions
+
+    function setStatus(text, isError = false) {
+      pageElements.status.textContent = text;
+      pageElements.status.classList.toggle('error', isError);
+    }
+
+    async function getJSON(url, opts) {
+      const res = await fetch(url, opts);
+      if (!res.ok) throw new Error(`7TV responded with ${res.status}`);
+      return res.json();
+    }
+
+    async function searchUser(name) {
+      const data = await getJSON(`${API}/gql`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          query: 'query($q:String!){users(query:$q){id username display_name}}',
+          variables: {q: name},
+        }),
+      });
+      const list = (data.data && data.data.users) || [];
+      const lower = name.toLowerCase();
+      const exact = list.find(u => (u.username || '').toLowerCase() === lower ||
+        (u.display_name || '').toLowerCase() === lower);
+      if (exact) return exact.id;
+      if (list.length) {
+        const names = list.slice(0, 5).map(u => u.display_name || u.username).join(', ');
+        throw new Error(`No exact match for "${name}". Similar users: ${names}.`);
+      }
+      throw new Error(`No 7TV user found for "${name}".`);
+    }
+
+    async function resolveUser(input) {
+      const query = input.trim().replace(/^@/, '');
+      if (!query) throw new Error('Enter a username or ID.');
+      let data = null;
+
+      if (/^\d+$/.test(query)) {
+        try {
+          data = await getJSON(`${API}/users/twitch/${query}`);
+        } catch (_) {
+        }
+      }
+      if (!data && /^[0-9a-z]{26}$/i.test(query)) {
+        try {
+          data = await getJSON(`${API}/users/${query}`);
+        } catch (_) {
+        }
+      }
+      if (!data) data = await getJSON(`${API}/users/${await searchUser(query)}`);
+
+      let user = data.user || data;
+      if (!Array.isArray(user.emote_sets)) user = await getJSON(`${API}/users/${user.id}`);
+
+      const activeIds = new Set();
+      if (data.emote_set_id) activeIds.add(data.emote_set_id);
+      (user.connections || []).forEach(c => c.emote_set_id && activeIds.add(c.emote_set_id));
+
+      const sets = (user.emote_sets || []).map(set => ({
+        id: set.id, name: set.name || 'Unnamed set', active: activeIds.has(set.id),
+      }));
+      if (!sets.length) throw new Error('This user has no emote sets.');
+      return {name: user.display_name || user.username || query, sets};
+    }
+
+    async function loadSet(id) {
+      if (setCache.has(id)) return setCache.get(id);
+      const data = await getJSON(`${API}/emote-sets/${id}`);
+      const emotes = (data.emotes || []).map(e => {
+        const host = e.data && e.data.host && e.data.host.url;
+        return {name: e.name, url: host ? `https:${host}/2x.webp` : ''};
+      });
+      setCache.set(id, emotes);
+      return emotes;
+    }
+
+    const keyOf = name => pageElements.caseBox.checked ? name : name.toLowerCase();
+
+    function renderGrids() {
+      const rightKeys = new Set((current.R || []).map(e => keyOf(e.name)));
+      const outline = pageElements.outline.checked;
+      const onlyMissing = pageElements.onlyMissing.checked;
+      const matches = (name, q) => !q || keyOf(name).includes(q);
+      const globalQ = keyOf(pageElements.searchAll.value.trim());
+
+      ['L', 'R'].forEach(side => {
+        const emotes = current[side];
+        const grid = pageElements.grid[side];
+        if (!emotes) return;
+        const localQ = keyOf(pageElements.search[side].value.trim());
+        const missingOnly = side === 'L' && onlyMissing;
+        const hideAll = side === 'R' && onlyMissing;
+        const visible = hideAll ? [] : emotes.filter(emote =>
+          matches(emote.name, globalQ) && matches(emote.name, localQ) &&
+          (!missingOnly || !rightKeys.has(keyOf(emote.name))));
+        const filtered = visible.length !== emotes.length;
+
+        const fragment = document.createDocumentFragment();
+        if (!visible.length) {
+          const msgParagraph = document.createElement('p');
+          msgParagraph.className = 'msg';
+          msgParagraph.textContent = hideAll ? 'Hidden while "Show only emotes missing from the right set" is on.'
+            : !emotes.length ? 'This set is empty.'
+              : (globalQ || localQ) ? 'No emotes match the search.'
+                : 'Every emote in this set is also in the right set.';
+          fragment.appendChild(msgParagraph);
+        }
+        visible.forEach(e => {
+          const cell = document.createElement('div');
+          cell.className = 'emote';
+          if (side === 'L' && outline && !rightKeys.has(keyOf(e.name))) cell.classList.add('unique');
+          cell.title = e.name;
+          const img = document.createElement('img');
+          img.src = e.url;
+          img.alt = e.name;
+          img.loading = 'lazy';
+          img.decoding = 'async';
+          const label = document.createElement('span');
+          label.textContent = e.name;
+          cell.append(img, label);
+          fragment.appendChild(cell);
+        });
+        grid.replaceChildren(fragment);
+
+        let text = filtered ? `${visible.length} of ${emotes.length} emotes` : `${emotes.length} emotes`;
+        if (side === 'L' && outline && !missingOnly) {
+          text += `, ${emotes.filter(e => !rightKeys.has(keyOf(e.name))).length} not in right set`;
+        }
+        pageElements.count[side].textContent = text;
+      });
+    }
+
+    async function showSet(side) {
+      const id = pageElements.setSelect[side].value;
+      const requestQueueNumber = ++requestQueueValidity[side];
+      pageElements.grid[side].replaceChildren(Object.assign(document.createElement('p'), {
+        className: 'msg',
+        textContent: 'Loading emotes…'
+      }));
+      pageElements.count[side].textContent = '';
+      try {
+        const emotes = await loadSet(id);
+        if (requestQueueNumber !== requestQueueValidity[side]) return;
+        current[side] = emotes;
+        renderGrids();
+      } catch (err) {
+        if (requestQueueNumber !== requestQueueValidity[side]) return;
+        current[side] = null;
+        pageElements.grid[side].replaceChildren(Object.assign(document.createElement('p'), {
+          className: 'msg error',
+          textContent: `Couldn't load this set: ${err.message}`
+        }));
+      }
+    }
+
+    function fillSelect(select, sets, selectedId) {
+      select.replaceChildren(...sets.map(s => {
+        const o = document.createElement('option');
+        o.value = s.id;
+        o.textContent = s.active ? `${s.name} (active)` : s.name;
+        if (s.id === selectedId) o.selected = true;
+        return o;
+      }));
+      select.disabled = false;
+    }
+
+    pageElements.form.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      pageElements.go.disabled = true;
+      setStatus('Looking up user…');
+      try {
+        const {name, sets} = await resolveUser(pageElements.who.value);
+        try {
+          localStorage.setItem('7tv-compare-user', pageElements.who.value.trim());
+        } catch (_) {
+        }
+        const active = sets.find(s => s.active) || sets[0];
+        const other = sets.find(s => s.id !== active.id) || active;
+        fillSelect(pageElements.setSelect.L, sets, active.id);
+        fillSelect(pageElements.setSelect.R, sets, other.id);
+        setStatus(`${name} has ${sets.length} emote set${sets.length === 1 ? '' : 's'}.`);
+        await Promise.all([showSet('L'), showSet('R')]);
+      } catch (err) {
+        setStatus(err.message, true);
+      } finally {
+        pageElements.go.disabled = false;
+      }
+    });
+
+    pageElements.setSelect.L.addEventListener('change', () => showSet('L'));
+    pageElements.setSelect.R.addEventListener('change', () => showSet('R'));
+    pageElements.caseBox.addEventListener('change', renderGrids);
+    pageElements.outline.addEventListener('change', renderGrids);
+    pageElements.onlyMissing.addEventListener('change', renderGrids);
+    [pageElements.searchAll, pageElements.search.L, pageElements.search.R].forEach(i => i.addEventListener('input', renderGrids));
+
+    try {
+      pageElements.who.value = localStorage.getItem('7tv-compare-user') || '';
+    } catch (_) {
+    }
+  })();
+</script>
+</body>
+</html>
