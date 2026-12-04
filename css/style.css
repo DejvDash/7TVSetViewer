@@ -87,7 +87,7 @@ h1 {
   display: flex;
   gap: 8px;
   flex: 1 1 340px;
-  max-width: 520px;
+  max-width: 800px;
 }
 
 input[type="text"], input[type="search"], select {
@@ -168,6 +168,9 @@ label.toggle input {
   grid-template-rows: auto minmax(0, 1fr);
 }
 
+.hidden{
+  display: none;
+}
 .pane {
   min-width: 0;
   min-height: 0;
