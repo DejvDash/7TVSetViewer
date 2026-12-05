@@ -228,6 +228,13 @@ label.toggle input {
   align-items: center;
   gap: 4px;
   min-width: 0;
+  cursor: pointer;
+  text-decoration: none;
+  color: inherit;
+}
+
+.emote:hover {
+  background: var(--line);
 }
 
 .emote img {

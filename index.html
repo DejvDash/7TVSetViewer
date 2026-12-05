@@ -157,7 +157,7 @@
       const data = await getJSON(`${API}/emote-sets/${id}`);
       const emotes = (data.emotes || []).map(e => {
         const host = e.data && e.data.host && e.data.host.url;
-        return {name: e.name, url: host ? `https:${host}/2x.webp` : ''};
+        return {name: e.name, url: host ? `https:${host}/2x.webp` : '', id: e.id};
       });
       setCache.set(id, emotes);
       return emotes;
@@ -195,8 +195,11 @@
           fragment.appendChild(msgParagraph);
         }
         visible.forEach(e => {
-          const cell = document.createElement('div');
+          const cell = document.createElement('a');
           cell.className = 'emote';
+          cell.href = `https://7tv.app/emotes/${e.id}`;
+          cell.target = '_blank';
+          cell.rel = 'noopener';
           if (side === 'L' && outline && !rightKeys.has(keyOf(e.name))) cell.classList.add('unique');
           cell.title = e.name;
           const img = document.createElement('img');
